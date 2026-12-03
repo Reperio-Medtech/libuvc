@@ -500,6 +500,10 @@ void _uvc_swap_buffers(uvc_stream_handle_t *strmh)
   strmh->hold_pts = strmh->pts;
   strmh->hold_seq = strmh->seq;
   strmh->hold_frame_ts_us = strmh->frame_ts_us;
+  strmh->hold_frame_scr_ts_us = strmh->frame_scr_ts_us;
+  strmh->dbg_hold[0] = strmh->dbg_first_pkt_host_us; /* DEBUG(scr-gate) */
+  strmh->dbg_hold[1] = strmh->dbg_eof_host_us;
+  strmh->dbg_hold[2] = strmh->dbg_first_scr_ts_us;
 
   pthread_cond_broadcast(&strmh->cb_cond);
   pthread_mutex_unlock(&strmh->cb_mutex);
@@ -508,6 +512,7 @@ void _uvc_swap_buffers(uvc_stream_handle_t *strmh)
   strmh->got_bytes = 0;
   strmh->last_scr = 0;
   strmh->pts = 0;
+  strmh->frame_scr_ts_us = 0;
 }
 
 void get_precise_timestamp_freq(int64_t *perf_freq)
@@ -697,6 +702,28 @@ void _uvc_populate_frame_ts_us(uvc_stream_handle_t *strmh, int packet_id)
         strmh->frame_ts_us = strmh->dev_clk_start_host_us
                              + get_dev_time_us(strmh, strmh->pts_time_base + pts);
       }
+      if (!interpolated)
+      {
+        /* SCR of the frame's last packet on the same clock as frame_ts_us (shares the
+         * anchor, so the anchor's error cancels in scr_time - capture_time). 32-bit
+         * wrap-safe and signed; get_dev_time_us() can't take negative ticks. */
+        if (strmh->last_scr != 0)
+        {
+          int32_t scr_minus_pts = (int32_t)((uint32_t)strmh->last_scr - (uint32_t)pts);
+          strmh->frame_scr_ts_us = strmh->frame_ts_us
+                                   + (int64_t)scr_minus_pts * MILLION / (int64_t)strmh->corrected_clock_freq;
+        }
+        /* DEBUG(scr-gate): host time of the EOF packet, first SCR on the frame clock */
+        strmh->dbg_eof_host_us = get_host_time_us(strmh->last_iso_ts_us)
+                                 - (strmh->packets_per_iso_xfer - packet_id) * 125;
+        strmh->dbg_first_scr_ts_us = 0;
+        if (strmh->dbg_first_scr != 0)
+        {
+          int32_t d = (int32_t)((uint32_t)strmh->dbg_first_scr - (uint32_t)pts);
+          strmh->dbg_first_scr_ts_us = strmh->frame_ts_us
+                                       + (int64_t)d * MILLION / (int64_t)strmh->corrected_clock_freq;
+        }
+      }
     }
 
     int64_t time_diff = host_ts_us - strmh->frame_ts_us;
@@ -870,6 +897,13 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
     {
       strmh->frame_xfer_len_mf++;
     }
+    if (strmh->fid != (header_info & 1))
+    {
+      /* DEBUG(scr-gate): host time of the frame's first packet, first SCR pending */
+      strmh->dbg_first_pkt_host_us = get_host_time_us(strmh->last_iso_ts_us)
+                                     - (strmh->packets_per_iso_xfer - packet_id) * 125;
+      strmh->dbg_first_scr = 0;
+    }
     strmh->fid = header_info & 1;
 
     if (header_info & (1 << 2))
@@ -882,6 +916,8 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
     {
       /** @todo read the SOF token counter */
       strmh->last_scr = DW_TO_INT(payload + variable_offset);
+      if (!strmh->dbg_first_scr) /* DEBUG(scr-gate) */
+        strmh->dbg_first_scr = strmh->last_scr;
       variable_offset += 6;
     }
   }
@@ -1248,6 +1284,8 @@ uvc_error_t uvc_stream_start(
   strmh->initial_avg_diff_set = 0;
   strmh->hold_pts = 0;
   strmh->hold_frame_ts_us = 0;
+  strmh->frame_scr_ts_us = 0;
+  strmh->hold_frame_scr_ts_us = 0;
   strmh->td_ref = 0;
   strmh->td_ref_set = 0;
   strmh->td_skipped = 0;
@@ -1578,6 +1616,10 @@ void _uvc_populate_frame(uvc_stream_handle_t *strmh)
   frame->sequence = strmh->hold_seq;
   frame->capture_time.tv_sec = strmh->hold_frame_ts_us / MILLION;
   frame->capture_time.tv_usec = strmh->hold_frame_ts_us - frame->capture_time.tv_sec * MILLION;
+  frame->scr_time_us = strmh->hold_frame_scr_ts_us;
+  frame->dbg_first_pkt_host_us = strmh->dbg_hold[0]; /* DEBUG(scr-gate) */
+  frame->dbg_eof_host_us = strmh->dbg_hold[1];
+  frame->dbg_first_scr_time_us = strmh->dbg_hold[2];
   if (frame->data_bytes < strmh->hold_bytes)
   {
     frame->data = realloc(frame->data, strmh->hold_bytes);

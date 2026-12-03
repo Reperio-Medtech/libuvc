@@ -449,6 +449,11 @@ typedef struct uvc_frame {
   uint32_t sequence;
   /** Estimate of system time when the device started capturing the image */
   struct timeval capture_time;
+  /** Device SCR of the frame's last USB packet, on the same clock as capture_time,
+   * in us (0 if unknown) */
+  int64_t scr_time_us;
+  /* DEBUG(scr-gate): host time of first / EOF packet, first packet's SCR on the capture_time clock */
+  int64_t dbg_first_pkt_host_us, dbg_eof_host_us, dbg_first_scr_time_us;
   /** Handle on the device that produced the image.
    * @warning You must not call any uvc_* functions during a callback. */
   uvc_device_handle_t *source;
