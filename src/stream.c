@@ -599,6 +599,7 @@ void _uvc_populate_frame_ts_us(uvc_stream_handle_t *strmh, int packet_id)
     const int first_measure_int = 30 * (10000000L / strmh->cur_ctrl.dwFrameInterval);
     int64_t pts = strmh->pts;
     int interpolated = 0;
+    int skip_sample = 0;
     int64_t host_ts;
     get_precise_timestamp(&host_ts);
     int64_t host_ts_us = get_host_time_us(host_ts);
@@ -606,11 +607,11 @@ void _uvc_populate_frame_ts_us(uvc_stream_handle_t *strmh, int packet_id)
     if (pts == 0 && !strmh->last_real_unwrapped_set)
     {
       /* No trusted anchor yet -- skip the timing sample instead of interpolating from 0. */
-      strmh->td_skipped++;
-      return;
+      skip_sample = 1;
+      strmh->pts = strmh->hold_pts;
+      interpolated = 1;
     }
-
-    if (pts == 0)
+    else if (pts == 0)
     {
       /* Dropped PTS packet (isoc has no retransmit) -- interpolate from the last frame. */
       strmh->frame_ts_us = strmh->hold_frame_ts_us
@@ -704,7 +705,7 @@ void _uvc_populate_frame_ts_us(uvc_stream_handle_t *strmh, int packet_id)
     int64_t td_dev = time_diff - strmh->td_ref;
     if (td_dev < 0)
       td_dev = -td_dev;
-    if (strmh->td_ref_set && td_dev > 1000000LL)
+    if (skip_sample || (strmh->td_ref_set && td_dev > 1000000LL))
     {
       strmh->td_skipped++;
     }
@@ -1249,6 +1250,7 @@ uvc_error_t uvc_stream_start(
   strmh->last_real_unwrapped_set = 0;
   strmh->last_real_host_us = 0;
   strmh->ts_reject_streak = 0;
+  strmh->avg_diff = 0;
 
   frame_desc = uvc_find_frame_desc_stream(strmh, ctrl->bFormatIndex, ctrl->bFrameIndex);
   if (!frame_desc)
