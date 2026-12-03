@@ -603,6 +603,13 @@ void _uvc_populate_frame_ts_us(uvc_stream_handle_t *strmh, int packet_id)
     get_precise_timestamp(&host_ts);
     int64_t host_ts_us = get_host_time_us(host_ts);
 
+    if (pts == 0 && !strmh->last_real_unwrapped_set)
+    {
+      /* No trusted anchor yet -- skip the timing sample instead of interpolating from 0. */
+      strmh->td_skipped++;
+      return;
+    }
+
     if (pts == 0)
     {
       /* Dropped PTS packet (isoc has no retransmit) -- interpolate from the last frame. */
@@ -663,6 +670,7 @@ void _uvc_populate_frame_ts_us(uvc_stream_handle_t *strmh, int packet_id)
           strmh->pts_time_base = cand[best] - pts;
           strmh->last_real_unwrapped_pts = cand[best];
           strmh->last_real_host_us = host_ts_us;
+          strmh->ts_reject_streak = 0;
           strmh->frame_ts_us = strmh->dev_clk_start_host_us
                                + get_dev_time_us(strmh, strmh->pts_time_base + pts);
         }
@@ -672,6 +680,12 @@ void _uvc_populate_frame_ts_us(uvc_stream_handle_t *strmh, int packet_id)
           strmh->pts = strmh->hold_pts;
           interpolated = 1;
           strmh->ts_rejected++;
+          /* Persistent rejection means the anchor is bad (or the PTS jumped): re-anchor on the next frame. */
+          if (++strmh->ts_reject_streak >= 30)
+          {
+            strmh->last_real_unwrapped_set = 0;
+            strmh->ts_reject_streak = 0;
+          }
         }
       }
       else
@@ -711,7 +725,7 @@ void _uvc_populate_frame_ts_us(uvc_stream_handle_t *strmh, int packet_id)
     if (!((strmh->seq + 1) % first_measure_int))
     {
       int64_t n_used = (int64_t)first_measure_int - strmh->td_skipped;
-      if (n_used < 1)
+      if (n_used < first_measure_int / 2)
       {
         strmh->avg_diff = 0;
         strmh->td_skipped = 0;
@@ -742,8 +756,7 @@ void _uvc_populate_frame_ts_us(uvc_stream_handle_t *strmh, int packet_id)
         int64_t td = host_ts_us - strmh->initial_host_ts;
         double slope = (double)diff_incr / td;
         // printf("**** After %d frames, avg_diff = %lld, slope=%f\n", strmh->seq+1, strmh->avg_diff, slope);
-        if (strmh->diff_measures > 10 && fabs(slope) > 0.0000005
-            && td_dev <= 1000000LL)
+        if (strmh->diff_measures > 10 && fabs(slope) > 0.0000005)
         {
           /* Apply the new rate without retroactively rescaling already-emitted
            * timestamps: absorb the jump into dev_clk_start_host_us instead of
@@ -1235,6 +1248,7 @@ uvc_error_t uvc_stream_start(
   strmh->last_real_unwrapped_pts = 0;
   strmh->last_real_unwrapped_set = 0;
   strmh->last_real_host_us = 0;
+  strmh->ts_reject_streak = 0;
 
   frame_desc = uvc_find_frame_desc_stream(strmh, ctrl->bFormatIndex, ctrl->bFrameIndex);
   if (!frame_desc)

@@ -287,6 +287,8 @@ struct uvc_stream_handle {
   int64_t last_real_unwrapped_pts;
   int last_real_unwrapped_set;
   int64_t last_real_host_us;
+  /** Consecutive rejected PTS candidates; forces a re-anchor when it reaches the limit */
+  uint32_t ts_reject_streak;
 };
 
 /** Handle on an open UVC device
