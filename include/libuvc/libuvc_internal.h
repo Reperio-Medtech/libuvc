@@ -260,6 +260,12 @@ struct uvc_stream_handle {
   int64_t last_iso_ts_us;
   int64_t frame_ts_us;
   int64_t hold_frame_ts_us;
+  /** SCR of the frame's last packet on the frame_ts_us clock, in us (0 if unknown) */
+  int64_t frame_scr_ts_us;
+  int64_t hold_frame_scr_ts_us;
+  /* DEBUG(scr-gate) */
+  int64_t dbg_first_pkt_host_us, dbg_eof_host_us, dbg_first_scr_ts_us, dbg_hold[3];
+  uint32_t dbg_first_scr;
   int64_t pts_time_base;
   /** Transfer duration of frame in microframes */
   int frame_xfer_len_mf;
