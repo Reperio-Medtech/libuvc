@@ -1618,17 +1618,25 @@ uvc_error_t uvc_stream_get_frame(uvc_stream_handle_t *strmh,
   }
   else if (timeout_us != -1)
   {
-    if (timeout_us == 0)
-    {
-      pthread_cond_wait(&strmh->cb_cond, &strmh->cb_mutex);
-    }
-    else
-    {
+    int wait_status = 0;
+
+    if (timeout_us != 0)
       ts = get_abs_future_time_coarse(timeout_us / 1000);
-      if (ETIMEDOUT == pthread_cond_timedwait(&strmh->cb_cond, &strmh->cb_mutex, &ts))
-      {
-        UVC_DEBUG("TIMEOUT!");
-      }
+
+    /* cb_cond is also signalled when a transfer is dropped, so keep waiting until
+     * there is a new frame, the timeout expires or no transfers are left */
+    while (wait_status == 0 && strmh->running && strmh->flying_xfers > 0 &&
+           strmh->last_polled_seq >= strmh->hold_seq)
+    {
+      if (timeout_us == 0)
+        wait_status = pthread_cond_wait(&strmh->cb_cond, &strmh->cb_mutex);
+      else
+        wait_status = pthread_cond_timedwait(&strmh->cb_cond, &strmh->cb_mutex, &ts);
+    }
+
+    if (wait_status == ETIMEDOUT)
+    {
+      UVC_DEBUG("TIMEOUT!");
     }
 
     if (strmh->last_polled_seq < strmh->hold_seq)
